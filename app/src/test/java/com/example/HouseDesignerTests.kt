@@ -591,6 +591,104 @@ class HouseDesignerTests {
         assertFalse(normalMesh.triangleVertices.contentEquals(cutawayMesh.triangleVertices))
         assertFalse(normalMesh.triangleVertices.contentEquals(transparentMesh.triangleVertices))
     }
+
+    @Test
+    fun smartSpacePlannerScalesBedroomsAcrossPlotSizesAndPassesAllNavigationChecks() {
+        val cases = listOf(
+            // (PlotSpec, expectedBedrooms, requireStore)
+            Triple(PlotSpec(PlotShapeMode.RECTANGULAR, 20f, 20f, 30f, 30f, diagonalAcFt = 36.1f), 1, false),
+            Triple(PlotSpec(PlotShapeMode.RECTANGULAR, 30f, 30f, 40f, 40f, diagonalAcFt = 50f), 2, true),
+            Triple(PlotSpec(PlotShapeMode.RECTANGULAR, 35f, 35f, 50f, 50f, diagonalAcFt = 61f), 3, true),
+            Triple(PlotSpec(PlotShapeMode.RECTANGULAR, 48f, 48f, 32f, 32f, diagonalAcFt = 57.7f), 3, false),
+            Triple(PlotSpec(PlotShapeMode.RECTANGULAR, 40f, 40f, 60f, 60f, diagonalAcFt = 72.1f), 4, true),
+            Triple(PlotSpec(PlotShapeMode.RECTANGULAR, 50f, 50f, 70f, 70f, diagonalAcFt = 86f), 5, true),
+            Triple(
+                PlotSpec(
+                    shapeMode = PlotShapeMode.IRREGULAR,
+                    frontFt = 32f, backFt = 26f, leftFt = 42f, rightFt = 38f,
+                    constraintType = IrregularConstraintType.DIAGONAL, diagonalAcFt = 47f
+                ),
+                2,
+                false
+            )
+        )
+
+        cases.forEach { (plot, expectedBeds, requireStore) ->
+            val solved = PlotGeometrySolver.solve(plot)
+            assertTrue("Plot should be valid: $plot", solved.isValid)
+
+            val plan = com.example.geometry.SmartSpacePlanner.planFloor(
+                floorIndex = 0,
+                plot = plot,
+                solved = solved,
+                wallThicknessInches = 9f
+            )
+            val floor = plan.floor
+            val report = plan.report
+
+            assertEquals("Expected $expectedBeds BHK for ${plot.frontFt}x${plot.leftFt}", expectedBeds, report.bedroomCount)
+            assertTrue("Must have Living Room", floor.rooms.any { it.type == com.example.model.RoomType.LIVING_ROOM })
+            assertTrue("Must have Separate Dining Room", floor.rooms.any { it.type == com.example.model.RoomType.DINING_ROOM })
+            assertTrue("Must have Kitchen", floor.rooms.any { it.type == com.example.model.RoomType.KITCHEN })
+            assertTrue("Must have Bathroom", floor.rooms.any { it.type == com.example.model.RoomType.BATHROOM })
+            assertTrue("Must have Separate Toilet", floor.rooms.any { it.type == com.example.model.RoomType.TOILET })
+            assertTrue("Must have Utility & Wash", floor.rooms.any { it.type == com.example.model.RoomType.UTILITY })
+            assertTrue("Must have Walking Passage", floor.rooms.any { it.type == com.example.model.RoomType.PASSAGE })
+            assertTrue("Must have Front Porch", floor.rooms.any { it.type == com.example.model.RoomType.BALCONY })
+            if (requireStore) {
+                assertTrue("Should include Store Room for ${plot.frontFt}x${plot.leftFt}", report.hasStorageRoom)
+            }
+            assertTrue("Dining room must have Dining Table", floor.objects.any { it.type == com.example.model.CatalogObjectType.DINING_TABLE })
+            assertTrue("Dining room must have Chairs", floor.objects.any { it.type == com.example.model.CatalogObjectType.CHAIR })
+
+            // Never create impossibly small bedrooms
+            floor.rooms.filter { it.type == com.example.model.RoomType.BEDROOM }.forEach { bed ->
+                assertTrue("Bedroom width too small (${bed.widthFt}ft) in ${plot.frontFt}x${plot.leftFt}", bed.widthFt >= 8.5f)
+                assertTrue("Bedroom length too small (${bed.lengthFt}ft) in ${plot.frontFt}x${plot.leftFt}", bed.lengthFt >= 8.5f)
+                assertTrue("Bedroom area too small (${bed.areaSqFt} sq.ft)", bed.areaSqFt >= 85f)
+            }
+
+            // Area calculator math checks
+            assertEquals(report.totalPlotAreaSqFt, report.builtUpAreaSqFt + report.remainingOpenAreaSqFt, 1.0f)
+            assertTrue(report.wallAllowanceSqFt > 20f)
+            assertTrue(report.netCarpetAreaSqFt > 0f && report.netCarpetAreaSqFt < report.builtUpAreaSqFt)
+            assertTrue(report.capacityExplanationEn.isNotBlank())
+            assertTrue(report.capacityExplanationHi.isNotBlank())
+
+            // Navigation & doorway clearance check: ZERO issues!
+            val nav = com.example.geometry.LayoutNavigationEngine.analyze(floor, solved)
+            assertTrue(
+                "Plot ${plot.frontFt}x${plot.leftFt} failed navigation validation: ${nav.issues}",
+                nav.isValid && nav.issues.isEmpty()
+            )
+        }
+    }
+
+    @Test
+    fun viewModelAutoPlansOnPlotResizeAndSupportsRegenerateAndMirror() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        val vm = com.example.ui.viewmodel.HouseDesignerViewModel(app)
+
+        // Default 30x40 -> 2 BHK
+        vm.updatePlotSides(frontFt = 30f, leftFt = 40f)
+        assertEquals(2, vm.uiState.value.spacePlanReport.bedroomCount)
+        assertTrue(vm.uiState.value.navigationReport.isValid)
+
+        // Resize to 40x60 -> automatically upgrades to 4 BHK without asking user for room count!
+        vm.updatePlotSides(frontFt = 40f, leftFt = 60f)
+        val largeState = vm.uiState.value
+        assertEquals(4, largeState.spacePlanReport.bedroomCount)
+        assertTrue(largeState.spacePlanReport.hasStorageRoom)
+        assertTrue(largeState.spacePlanReport.hasUtilityArea)
+        assertTrue(largeState.navigationReport.isValid)
+        assertTrue(largeState.meshData.triangleVertexCount > 1000)
+
+        // Flip orientation keeps plan valid and mirrored
+        vm.regenerateSmartSpacePlan(flipOrientation = true)
+        assertTrue(vm.uiState.value.layoutMirrored)
+        assertTrue(vm.uiState.value.navigationReport.isValid)
+    }
 }
+
 
 

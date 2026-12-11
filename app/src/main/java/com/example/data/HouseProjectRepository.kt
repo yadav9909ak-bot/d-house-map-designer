@@ -45,11 +45,12 @@ class HouseProjectRepository(private val dao: HouseProjectDao) {
         val latestEntity = dao.getLatestProject()
         if (latestEntity != null) {
             val decoded = ProjectJsonCodec.decode(latestEntity.id, latestEntity.payloadJson, latestEntity.name)
-            // Upgrade unmodified legacy starter plan to the new walkable layout with Main Gate & Passage
+            // Upgrade unmodified legacy starter plan to the intelligent space-planned layout with Passage, Utility & Store
             val hasPassage = decoded.floors.firstOrNull()?.rooms?.any { it.type == com.example.model.RoomType.PASSAGE } == true
-            if (count == 1 && decoded.name == "Duplex Villa 30×40" && !hasPassage) {
+            val hasUtility = decoded.floors.firstOrNull()?.rooms?.any { it.type == com.example.model.RoomType.UTILITY } == true
+            if (count == 1 && decoded.name == "Duplex Villa 30×40" && (!hasPassage || !hasUtility)) {
                 val upgradedFloors = decoded.floors.map { fl ->
-                    SmartLayoutGenerator.generateDefaultFloor(fl.floorIndex, decoded.plot)
+                    SmartLayoutGenerator.generateDefaultFloor(fl.floorIndex, decoded.plot, wallThicknessInches = decoded.style.wallThicknessInches)
                 }
                 val upgraded = decoded.copy(floors = upgradedFloors, updatedAt = System.currentTimeMillis())
                 saveProject(upgraded)

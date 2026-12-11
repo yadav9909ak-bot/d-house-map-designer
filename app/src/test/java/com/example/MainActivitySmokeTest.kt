@@ -49,7 +49,14 @@ class MainActivitySmokeTest {
         composeRule.onNodeWithTag("language_toggle_button").performClick()
         composeRule.waitForIdle()
 
-        // 2. Switch to 2D Plan tab and verify canvas, routes, validation badge, legend & library
+        // Verify Smart Space Planner card & Regenerate / Flip controls on Plot tab
+        composeRule.onNodeWithTag("smart_space_plan_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("space_plan_tier_badge").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("space_plan_explanation").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("flip_space_plan_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        // 2. Switch to 2D Plan tab and verify canvas, routes, validation badge, legend, area plan & library
         composeRule.onNodeWithTag("nav_tab_plan").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("floor_plan_2d_canvas").assertIsDisplayed()
@@ -59,6 +66,11 @@ class MainActivitySmokeTest {
         composeRule.onNodeWithTag("open_2d_legend_button").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("floor_plan_legend_dialog").assertIsDisplayed()
+        composeRule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("open_2d_space_plan_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("space_plan_summary_dialog").assertIsDisplayed()
         composeRule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("open_library_button").performClick()

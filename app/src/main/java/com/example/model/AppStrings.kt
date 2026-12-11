@@ -13,6 +13,8 @@ object AppStrings {
         RoomType.DINING_ROOM -> tr(lang, "Dining Room", "डाइनिंग रूम")
         RoomType.BALCONY -> tr(lang, "Balcony", "बालकनी")
         RoomType.PASSAGE -> tr(lang, "Passage", "पैसेज")
+        RoomType.UTILITY -> tr(lang, "Utility & Wash", "यूटिलिटी और वॉश")
+        RoomType.STORAGE -> tr(lang, "Store Room", "स्टोर रूम")
     }
 
     fun floorName(lang: AppLanguage, index: Int): String = when (index) {

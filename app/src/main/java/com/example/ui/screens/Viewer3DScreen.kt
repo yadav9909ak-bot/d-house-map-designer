@@ -614,6 +614,8 @@ private fun RoomLabels3DOverlay(
                     val bg = when (room.type) {
                         RoomType.BATHROOM, RoomType.TOILET -> Color(0xFF0E7490)
                         RoomType.KITCHEN -> Color(0xFFC2410C)
+                        RoomType.UTILITY -> Color(0xFF0369A1)
+                        RoomType.STORAGE -> Color(0xFF854D0E)
                         RoomType.LIVING_ROOM -> Color(0xFF047857)
                         RoomType.PASSAGE -> Color(0xFF334155)
                         else -> BlueprintNavy

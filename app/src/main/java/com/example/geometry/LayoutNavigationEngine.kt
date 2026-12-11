@@ -194,7 +194,7 @@ object LayoutNavigationEngine {
                         RoomType.PASSAGE -> 0
                         RoomType.LIVING_ROOM -> 1
                         RoomType.DINING_ROOM -> 2
-                        RoomType.BATHROOM, RoomType.TOILET, RoomType.KITCHEN -> 3
+                        RoomType.BATHROOM, RoomType.TOILET, RoomType.KITCHEN, RoomType.UTILITY, RoomType.STORAGE -> 3
                         RoomType.BEDROOM -> 4
                         else -> 5
                     }
@@ -317,7 +317,7 @@ object LayoutNavigationEngine {
                 if (pts.size >= 2) {
                     val kind = when (dest.type) {
                         RoomType.BEDROOM -> WalkingRouteKind.TO_BEDROOMS
-                        RoomType.KITCHEN, RoomType.DINING_ROOM -> WalkingRouteKind.TO_KITCHEN
+                        RoomType.KITCHEN, RoomType.DINING_ROOM, RoomType.UTILITY -> WalkingRouteKind.TO_KITCHEN
                         RoomType.BATHROOM, RoomType.TOILET -> WalkingRouteKind.TO_BATH_TOILET
                         else -> WalkingRouteKind.MAIN_ENTRY
                     }

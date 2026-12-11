@@ -67,10 +67,12 @@ import com.example.model.WallMaterial
 import com.example.render3d.House3DViewport
 import com.example.render3d.Viewport3DHandle
 import com.example.ui.components.PlotPreviewCanvas
+import com.example.ui.components.SmartSpacePlanCard
 import com.example.ui.theme.BlueprintCobalt
 import com.example.ui.theme.BlueprintNavy
 import com.example.ui.theme.StructuralEmerald
 import com.example.ui.theme.WarmAmber
+import com.example.ui.viewmodel.AppTab
 import com.example.ui.viewmodel.HouseDesignerUiState
 import com.example.ui.viewmodel.HouseDesignerViewModel
 import kotlin.math.roundToInt
@@ -271,11 +273,14 @@ fun PlotScreen(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            PresetChip("20×30 ft", "preset_20x30") {
+                viewModel.applyPlotPreset(PlotSpec(PlotShapeMode.RECTANGULAR, 20f, 20f, 30f, 30f, diagonalAcFt = 36.1f))
+            }
             PresetChip("30×40 ft", "preset_30x40") {
                 viewModel.applyPlotPreset(PlotSpec(PlotShapeMode.RECTANGULAR, 30f, 30f, 40f, 40f, diagonalAcFt = 50f))
             }
-            PresetChip("25×50 ft", "preset_25x50") {
-                viewModel.applyPlotPreset(PlotSpec(PlotShapeMode.RECTANGULAR, 25f, 25f, 50f, 50f, diagonalAcFt = 55.9f))
+            PresetChip("35×50 ft", "preset_35x50") {
+                viewModel.applyPlotPreset(PlotSpec(PlotShapeMode.RECTANGULAR, 35f, 35f, 50f, 50f, diagonalAcFt = 61.0f))
             }
             PresetChip("40×60 ft", "preset_40x60") {
                 viewModel.applyPlotPreset(PlotSpec(PlotShapeMode.RECTANGULAR, 40f, 40f, 60f, 60f, diagonalAcFt = 72.1f))
@@ -479,6 +484,17 @@ fun PlotScreen(
             Text(
                 text = AppStrings.tr(lang, "Generate 3D House", "3D हाउस बनाएँ"),
                 style = MaterialTheme.typography.labelLarge
+            )
+        }
+
+        // 3B. Live Intelligent Automatic Space Planning & Area Calculator Card
+        if (solved.isValid) {
+            SmartSpacePlanCard(
+                report = state.spacePlanReport,
+                language = lang,
+                onRegenerate = { viewModel.regenerateSmartSpacePlan(flipOrientation = false) },
+                onFlipOrientation = { viewModel.regenerateSmartSpacePlan(flipOrientation = true) },
+                onOpen2DPlan = { viewModel.selectTab(AppTab.PLAN_2D) }
             )
         }
 

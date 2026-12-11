@@ -9,6 +9,8 @@ import com.example.geometry.LayoutNavigationEngine
 import com.example.geometry.LayoutNavigationReport
 import com.example.geometry.PlotGeometrySolver
 import com.example.geometry.SmartLayoutGenerator
+import com.example.geometry.SmartSpacePlanner
+import com.example.geometry.SpacePlanReport
 import com.example.geometry.WallSnapper
 import com.example.model.AppLanguage
 import com.example.model.AppStrings
@@ -74,6 +76,8 @@ data class HouseDesignerUiState(
     val meshData: HouseMeshData = HouseMeshData.EMPTY,
     val plotPreviewMeshData: HouseMeshData = HouseMeshData.EMPTY,
     val navigationReport: LayoutNavigationReport = LayoutNavigationReport.EMPTY,
+    val spacePlanReport: SpacePlanReport = SpacePlanReport.EMPTY,
+    val layoutMirrored: Boolean = false,
     val is3DReady: Boolean = false,
     val activeFloorIndex: Int = 0,
     val selectedElement: SelectedPlanElement? = null,
@@ -133,6 +137,11 @@ class HouseDesignerViewModel(application: Application) : AndroidViewModel(applic
                 lastGeneratedPlot = starter.plot
                 val groundFloor = starter.floors.firstOrNull { it.floorIndex == 0 } ?: starter.floors.firstOrNull()
                 val navReport = if (groundFloor != null) LayoutNavigationEngine.analyze(groundFloor, solved) else LayoutNavigationReport.EMPTY
+                val spaceReport = if (groundFloor != null) {
+                    SmartSpacePlanner.analyzeExistingFloor(groundFloor, solved, starter.style.wallThicknessInches)
+                } else {
+                    SpacePlanReport.EMPTY
+                }
 
                 // Mount the 2D app shell immediately with solved plot before running 3D mesh generation
                 _uiState.update { state ->
@@ -140,6 +149,7 @@ class HouseDesignerViewModel(application: Application) : AndroidViewModel(applic
                         project = starter,
                         solvedPlot = solved,
                         navigationReport = navReport,
+                        spacePlanReport = spaceReport,
                         activeFloorIndex = 0,
                         selectedElement = null,
                         errorMessage = storageInitError
@@ -375,7 +385,13 @@ class HouseDesignerViewModel(application: Application) : AndroidViewModel(applic
         _uiState.update { current ->
             val updatedFloors = if (plotChanged || roomsOutOfBounds) {
                 current.project.floors.map { floor ->
-                    SmartLayoutGenerator.generateDefaultFloor(floor.floorIndex, current.project.plot, solved)
+                    SmartLayoutGenerator.generateDefaultFloor(
+                        floorIndex = floor.floorIndex,
+                        plot = current.project.plot,
+                        solved = solved,
+                        wallThicknessInches = current.project.style.wallThicknessInches,
+                        mirrorHorizontal = current.layoutMirrored
+                    )
                 }
             } else {
                 current.project.floors
@@ -388,8 +404,8 @@ class HouseDesignerViewModel(application: Application) : AndroidViewModel(applic
                     selectedElement = null,
                     snackbarMessage = AppStrings.tr(
                         current.language,
-                        "3D House generated for ${"%.0f".format(solved.areaSqFt)} sq.ft plot",
-                        "${"%.0f".format(solved.areaSqFt)} वर्ग फीट प्लॉट का 3D हाउस तैयार है"
+                        "Smart ${rebuiltBedroomHint(updatedFloors)} 3D House generated for ${"%.0f".format(solved.areaSqFt)} sq.ft plot",
+                        "${"%.0f".format(solved.areaSqFt)} वर्ग फीट प्लॉट का स्मार्ट 3D हाउस तैयार है"
                     )
                 ),
                 solved
@@ -401,12 +417,65 @@ class HouseDesignerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    private fun rebuiltBedroomHint(floors: List<FloorPlanData>): String {
+        val beds = floors.firstOrNull { it.floorIndex == 0 }?.rooms?.count { it.type == RoomType.BEDROOM } ?: 2
+        return "${beds} BHK"
+    }
+
+    /**
+     * Automatically regenerates the optimal space plan for all floors using current plot dimensions
+     * and wall thickness. Optionally mirrors the layout left-to-right for alternate orientation.
+     */
+    fun regenerateSmartSpacePlan(flipOrientation: Boolean = false) {
+        _uiState.update { state ->
+            val solved = PlotGeometrySolver.solve(state.project.plot)
+            if (!solved.isValid) {
+                return@update state.copy(
+                    snackbarMessage = AppStrings.tr(state.language, "Enter valid plot dimensions first", "पहले प्लॉट की सही माप दर्ज करें")
+                )
+            }
+            val nextMirrored = if (flipOrientation) !state.layoutMirrored else state.layoutMirrored
+            val regeneratedFloors = state.project.floors.map { floor ->
+                SmartLayoutGenerator.generateDefaultFloor(
+                    floorIndex = floor.floorIndex,
+                    plot = state.project.plot,
+                    solved = solved,
+                    wallThicknessInches = state.project.style.wallThicknessInches,
+                    mirrorHorizontal = nextMirrored
+                )
+            }
+            val updatedProject = state.project.copy(floors = regeneratedFloors)
+            lastGeneratedPlot = updatedProject.plot
+            val rebuilt = rebuildState(
+                state.copy(
+                    project = updatedProject,
+                    layoutMirrored = nextMirrored,
+                    selectedElement = null,
+                    snackbarMessage = AppStrings.tr(
+                        state.language,
+                        "Auto-planned ${rebuiltBedroomHint(regeneratedFloors)} layout for ${"%.0f".format(solved.areaSqFt)} sq.ft",
+                        "${"%.0f".format(solved.areaSqFt)} वर्ग फीट के लिए ${rebuiltBedroomHint(regeneratedFloors)} स्मार्ट प्लान तैयार"
+                    )
+                ),
+                solved
+            )
+            cameraController.updateModelBounds(rebuilt.meshData.modelSpanFt, rebuilt.meshData.totalHeightFt)
+            rebuilt
+        }
+    }
+
     fun applyPlotPreset(spec: PlotSpec, regenerateRooms: Boolean = true) {
         val solved = PlotGeometrySolver.solve(spec)
         _uiState.update { state ->
             val newFloors = if (regenerateRooms && solved.isValid) {
                 state.project.floors.map { floor ->
-                    SmartLayoutGenerator.generateDefaultFloor(floor.floorIndex, spec, solved)
+                    SmartLayoutGenerator.generateDefaultFloor(
+                        floorIndex = floor.floorIndex,
+                        plot = spec,
+                        solved = solved,
+                        wallThicknessInches = state.project.style.wallThicknessInches,
+                        mirrorHorizontal = state.layoutMirrored
+                    )
                 }
             } else state.project.floors
             val updatedProject = state.project.copy(plot = spec, floors = newFloors)
@@ -419,8 +488,25 @@ class HouseDesignerViewModel(application: Application) : AndroidViewModel(applic
         _uiState.update { state ->
             val newPlot = transform(state.project.plot)
             val solved = PlotGeometrySolver.solve(newPlot)
-            val updatedProject = state.project.copy(plot = newPlot)
-            rebuildState(state.copy(project = updatedProject), solved)
+            // Automatically recalculate & regenerate practical rooms whenever plot dimensions change validly!
+            val newFloors = if (solved.isValid) {
+                state.project.floors.map { floor ->
+                    SmartLayoutGenerator.generateDefaultFloor(
+                        floorIndex = floor.floorIndex,
+                        plot = newPlot,
+                        solved = solved,
+                        wallThicknessInches = state.project.style.wallThicknessInches,
+                        mirrorHorizontal = state.layoutMirrored
+                    )
+                }
+            } else {
+                state.project.floors
+            }
+            if (solved.isValid) {
+                lastGeneratedPlot = newPlot
+            }
+            val updatedProject = state.project.copy(plot = newPlot, floors = newFloors)
+            rebuildState(state.copy(project = updatedProject, selectedElement = null), solved)
         }
     }
 
@@ -1178,6 +1264,11 @@ class HouseDesignerViewModel(application: Application) : AndroidViewModel(applic
             } else {
                 LayoutNavigationReport.EMPTY
             }
+            val spaceReport = if (activeFl != null) {
+                SmartSpacePlanner.analyzeExistingFloor(activeFl, solved, state.project.style.wallThicknessInches)
+            } else {
+                SpacePlanReport.EMPTY
+            }
             val mesh = HouseMeshBuilder.build(
                 project = state.project,
                 solvedPlot = solved,
@@ -1196,6 +1287,7 @@ class HouseDesignerViewModel(application: Application) : AndroidViewModel(applic
                 meshData = mesh,
                 plotPreviewMeshData = plotMesh,
                 navigationReport = navReport,
+                spacePlanReport = spaceReport,
                 is3DReady = true,
                 errorMessage = null
             )

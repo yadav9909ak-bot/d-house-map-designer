@@ -19,9 +19,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -101,6 +103,7 @@ fun FloorPlanScreen(
     var showAddRoomDialog by remember { mutableStateOf(false) }
     var showLegendDialog by remember { mutableStateOf(false) }
     var showValidationDialog by remember { mutableStateOf(false) }
+    var showSpacePlanDialog by remember { mutableStateOf(false) }
     var editingRoom by remember { mutableStateOf<RoomItem?>(null) }
     var editingOpening by remember { mutableStateOf<OpeningItem?>(null) }
     var editingStair by remember { mutableStateOf<StairItem?>(null) }
@@ -187,6 +190,14 @@ fun FloorPlanScreen(
                 leadingIcon = { Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(15.dp)) },
                 label = { Text(AppStrings.tr(lang, "Legend", "संकेत सूची"), style = MaterialTheme.typography.labelSmall) },
                 modifier = Modifier.testTag("open_2d_legend_button")
+            )
+
+            FilterChip(
+                selected = showSpacePlanDialog,
+                onClick = { showSpacePlanDialog = true },
+                leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                label = { Text(AppStrings.tr(lang, "Area Plan", "एरिया प्लान"), style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier.testTag("open_2d_space_plan_button")
             )
         }
 
@@ -480,6 +491,43 @@ fun FloorPlanScreen(
                     }
                 }
                 TextButton(onClick = { showValidationDialog = false }) {
+                    Text(AppStrings.tr(lang, "Close", "बंद करें"))
+                }
+            }
+        )
+    }
+
+    if (showSpacePlanDialog) {
+        AlertDialog(
+            onDismissRequest = { showSpacePlanDialog = false },
+            modifier = Modifier.testTag("space_plan_summary_dialog"),
+            title = {
+                Text(
+                    text = AppStrings.tr(lang, "Smart Area & Room Breakdown", "स्मार्ट एरिया और कमरे विवरण"),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    com.example.ui.components.SmartSpacePlanCard(
+                        report = state.spacePlanReport,
+                        language = lang,
+                        onRegenerate = {
+                            viewModel.regenerateSmartSpacePlan(flipOrientation = false)
+                            showSpacePlanDialog = false
+                        },
+                        onFlipOrientation = {
+                            viewModel.regenerateSmartSpacePlan(flipOrientation = true)
+                            showSpacePlanDialog = false
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSpacePlanDialog = false }) {
                     Text(AppStrings.tr(lang, "Close", "बंद करें"))
                 }
             }
