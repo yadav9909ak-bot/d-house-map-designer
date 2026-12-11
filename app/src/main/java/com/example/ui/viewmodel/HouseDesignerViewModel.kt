@@ -5,6 +5,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.HouseDatabase
 import com.example.data.HouseProjectRepository
+import com.example.geometry.LayoutNavigationEngine
+import com.example.geometry.LayoutNavigationReport
 import com.example.geometry.PlotGeometrySolver
 import com.example.geometry.SmartLayoutGenerator
 import com.example.geometry.WallSnapper
@@ -71,6 +73,7 @@ data class HouseDesignerUiState(
     val solvedPlot: SolvedPlotGeometry = PlotGeometrySolver.solve(PlotSpec()),
     val meshData: HouseMeshData = HouseMeshData.EMPTY,
     val plotPreviewMeshData: HouseMeshData = HouseMeshData.EMPTY,
+    val navigationReport: LayoutNavigationReport = LayoutNavigationReport.EMPTY,
     val is3DReady: Boolean = false,
     val activeFloorIndex: Int = 0,
     val selectedElement: SelectedPlanElement? = null,
@@ -128,12 +131,15 @@ class HouseDesignerViewModel(application: Application) : AndroidViewModel(applic
                 }
                 val solved = PlotGeometrySolver.solve(starter.plot)
                 lastGeneratedPlot = starter.plot
+                val groundFloor = starter.floors.firstOrNull { it.floorIndex == 0 } ?: starter.floors.firstOrNull()
+                val navReport = if (groundFloor != null) LayoutNavigationEngine.analyze(groundFloor, solved) else LayoutNavigationReport.EMPTY
 
                 // Mount the 2D app shell immediately with solved plot before running 3D mesh generation
                 _uiState.update { state ->
                     state.copy(
                         project = starter,
                         solvedPlot = solved,
+                        navigationReport = navReport,
                         activeFloorIndex = 0,
                         selectedElement = null,
                         errorMessage = storageInitError
@@ -148,7 +154,8 @@ class HouseDesignerViewModel(application: Application) : AndroidViewModel(applic
                         solvedPlot = solved,
                         viewerSettings = currentSettings,
                         activeFloorIndex = 0,
-                        doorOpenAnimProgress = 0f
+                        doorOpenAnimProgress = 0f,
+                        navigationReport = navReport
                     )
                     val pm = HouseMeshBuilder.buildPlotOnly3D(
                         project = starter,
@@ -943,13 +950,83 @@ class HouseDesignerViewModel(application: Application) : AndroidViewModel(applic
 
     fun toggleRoofVisibility() {
         _uiState.update { state ->
-            rebuildState(state.copy(viewerSettings = state.viewerSettings.copy(showRoof = !state.viewerSettings.showRoof)))
+            val nextRoof = !state.viewerSettings.showRoof
+            rebuildState(
+                state.copy(
+                    viewerSettings = state.viewerSettings.copy(
+                        showRoof = nextRoof,
+                        cutawayMode = if (nextRoof) false else state.viewerSettings.cutawayMode
+                    )
+                )
+            )
         }
     }
 
     fun toggleExteriorWallsVisibility() {
         _uiState.update { state ->
             rebuildState(state.copy(viewerSettings = state.viewerSettings.copy(showExteriorWalls = !state.viewerSettings.showExteriorWalls)))
+        }
+    }
+
+    fun toggleTransparentWalls() {
+        _uiState.update { state ->
+            val next = !state.viewerSettings.transparentWalls
+            rebuildState(
+                state.copy(
+                    viewerSettings = state.viewerSettings.copy(
+                        transparentWalls = next,
+                        cutawayMode = if (next) false else state.viewerSettings.cutawayMode
+                    )
+                )
+            )
+        }
+    }
+
+    fun toggleCutawayMode() {
+        _uiState.update { state ->
+            val next = !state.viewerSettings.cutawayMode
+            rebuildState(
+                state.copy(
+                    viewerSettings = state.viewerSettings.copy(
+                        cutawayMode = next,
+                        transparentWalls = if (next) false else state.viewerSettings.transparentWalls
+                    )
+                )
+            )
+        }
+    }
+
+    fun toggleRoomLabels3D() {
+        _uiState.update { state ->
+            state.copy(viewerSettings = state.viewerSettings.copy(showRoomLabels = !state.viewerSettings.showRoomLabels))
+        }
+    }
+
+    fun toggleWalkingRoutes() {
+        _uiState.update { state ->
+            val next = !state.viewerSettings.showWalkingRoutes
+            rebuildState(
+                state.copy(
+                    viewerSettings = state.viewerSettings.copy(
+                        showWalkingRoutes = next,
+                        highlightRoutes = if (!next) false else state.viewerSettings.highlightRoutes
+                    )
+                )
+            )
+        }
+    }
+
+    fun toggleHighlightRoutes() {
+        _uiState.update { state ->
+            val next = !state.viewerSettings.highlightRoutes
+            rebuildState(
+                state.copy(
+                    viewerSettings = state.viewerSettings.copy(
+                        highlightRoutes = next,
+                        showWalkingRoutes = if (next) true else state.viewerSettings.showWalkingRoutes
+                    )
+                )
+            )
         }
     }
 
@@ -1094,12 +1171,20 @@ class HouseDesignerViewModel(application: Application) : AndroidViewModel(applic
     ): HouseDesignerUiState {
         return try {
             val solved = solvedOverride ?: PlotGeometrySolver.solve(state.project.plot)
+            val activeFl = state.project.floors.firstOrNull { it.floorIndex == state.activeFloorIndex }
+                ?: state.project.floors.firstOrNull()
+            val navReport = if (activeFl != null) {
+                LayoutNavigationEngine.analyze(activeFl, solved)
+            } else {
+                LayoutNavigationReport.EMPTY
+            }
             val mesh = HouseMeshBuilder.build(
                 project = state.project,
                 solvedPlot = solved,
                 viewerSettings = state.viewerSettings,
                 activeFloorIndex = state.activeFloorIndex,
-                doorOpenAnimProgress = state.doorAnimProgress
+                doorOpenAnimProgress = state.doorAnimProgress,
+                navigationReport = navReport
             )
             val plotMesh = HouseMeshBuilder.buildPlotOnly3D(
                 project = state.project,
@@ -1110,6 +1195,7 @@ class HouseDesignerViewModel(application: Application) : AndroidViewModel(applic
                 solvedPlot = solved,
                 meshData = mesh,
                 plotPreviewMeshData = plotMesh,
+                navigationReport = navReport,
                 is3DReady = true,
                 errorMessage = null
             )

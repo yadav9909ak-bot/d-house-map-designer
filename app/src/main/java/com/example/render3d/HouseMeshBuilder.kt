@@ -1,6 +1,10 @@
 package com.example.render3d
 
+import com.example.geometry.LayoutNavigationEngine
+import com.example.geometry.LayoutNavigationReport
 import com.example.geometry.PlotGeometrySolver
+import com.example.geometry.WalkingRoute
+import com.example.geometry.WalkingRouteKind
 import com.example.model.BuildingStyle
 import com.example.model.CeilingStyle
 import com.example.model.FloorMaterial
@@ -14,7 +18,9 @@ import com.example.model.RoomType
 import com.example.model.SolvedPlotGeometry
 import com.example.model.Viewer3DSettings
 import com.example.model.WallMaterial
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -129,7 +135,8 @@ object HouseMeshBuilder {
         solvedPlot: SolvedPlotGeometry,
         viewerSettings: Viewer3DSettings,
         activeFloorIndex: Int,
-        doorOpenAnimProgress: Float = if (viewerSettings.doorsOpenAnimTarget) 1f else 0f
+        doorOpenAnimProgress: Float = if (viewerSettings.doorsOpenAnimTarget) 1f else 0f,
+        navigationReport: LayoutNavigationReport? = null
     ): HouseMeshData {
         val geom = if (solvedPlot.isValid && solvedPlot.vertices.size == 4) {
             solvedPlot
@@ -137,8 +144,8 @@ object HouseMeshBuilder {
             PlotGeometrySolver.solve(project.plot.copy(frontFt = 30f, backFt = 30f, leftFt = 40f, rightFt = 40f))
         }
 
-        val tri = FloatListBuilder(36000)
-        val lines = FloatListBuilder(6000)
+        val tri = FloatListBuilder(42000)
+        val lines = FloatListBuilder(7000)
 
         val cx = geom.centerX
         val cy = geom.centerY
@@ -147,42 +154,106 @@ object HouseMeshBuilder {
         val wallH = style.wallHeightFt.coerceIn(7f, 18f)
         val wallT = style.wallThicknessFt.coerceIn(0.35f, 1.8f)
 
+        val isCutaway = viewerSettings.cutawayMode
+        val isTransparentWalls = viewerSettings.transparentWalls && !isCutaway
+        val effectiveShowRoof = viewerSettings.showRoof && !isCutaway && !isTransparentWalls
+        val cutWallH = 4.2f
+
         fun to3DX(px: Float): Float = px - cx
         fun to3DZ(py: Float): Float = -(py - cy)
 
         val quad3D = geom.vertices.map { Point2D(to3DX(it.x), to3DZ(it.y)) }
+        val sortedFloors = project.floors.sortedBy { it.floorIndex }
+        val groundFloor = sortedFloors.firstOrNull { it.floorIndex == 0 } ?: sortedFloors.firstOrNull()
+        val navGround = if (groundFloor != null) {
+            if (navigationReport != null && activeFloorIndex == 0) navigationReport
+            else LayoutNavigationEngine.analyze(groundFloor, geom)
+        } else LayoutNavigationReport.EMPTY
 
-        // 1. Ground Site Landscape + Grid + Paved Apron
-        val groundHalf = span * 1.15f + 22f
+        // 1. Ground Site Landscape + Grid + Front Compound Yard Apron
+        val groundHalf = span * 1.25f + 26f
         MeshPrimitives.addBox(tri, -groundHalf, -0.35f, -groundHalf, groundHalf, 0f, groundHalf, 0xFFDDE5D7)
-        val gridLimit = ((span * 0.85f + 14f) / 5f).toInt() * 5
+        val gridLimit = ((span * 0.90f + 16f) / 5f).toInt() * 5
         for (g in -gridLimit..gridLimit step 5) {
             val gf = g.toFloat()
             val c = if (g == 0) 0xFF94A3B8 else 0xFFB8C5B4
             MeshPrimitives.addLine(lines, gf, 0.02f, -gridLimit.toFloat(), gf, 0.02f, gridLimit.toFloat(), c)
             MeshPrimitives.addLine(lines, -gridLimit.toFloat(), 0.02f, gf, gridLimit.toFloat(), 0.02f, gf, c)
         }
-        val pad = 3.5f
-        MeshPrimitives.addBox(
-            tri,
-            to3DX(geom.minX) - pad, 0.01f, to3DZ(geom.maxY) - pad,
-            to3DX(geom.maxX) + pad, 0.14f, to3DZ(geom.minY) + pad + 4f,
-            0xFFC8C2B8
-        )
 
-        // 2. Plinth / Foundation Matching Exact Plot Quadrilateral
+        val compoundZ = to3DZ(navGround.frontCompoundYFt)
+        val yardMinX = to3DX(geom.minX) - 2.5f
+        val yardMaxX = to3DX(geom.maxX) + 2.5f
+        val yardBackZ = to3DZ(geom.maxY) - 2.5f
+        // Paved compound yard & approach apron extending out to the front boundary wall + road strip
+        MeshPrimitives.addBox(tri, yardMinX, 0.01f, yardBackZ, yardMaxX, 0.14f, compoundZ + 1.5f, 0xFFCFC8BC)
+        // Front approach road strip outside the Main Gate
+        MeshPrimitives.addBox(tri, yardMinX - 6f, 0.01f, compoundZ + 1.5f, yardMaxX + 6f, 0.10f, compoundZ + 7.5f, 0xFF64748B)
+        MeshPrimitives.addBox(tri, yardMinX - 5f, 0.11f, compoundZ + 4.3f, yardMaxX + 5f, 0.13f, compoundZ + 4.65f, 0xFFF8FAFC)
+
+        // 1B. Front Compound Boundary Wall + MAIN GATE + Paved Pathway to Main Entrance
+        val gateX = to3DX(navGround.mainGatePos.x)
+        val gateHalfW = (navGround.mainGateWidthFt * 0.5f).coerceIn(3.2f, 6.5f)
+        val compoundWallH = if (isCutaway) 3.0f else 4.6f
+        val compoundColor = 0xFFE2DDD3L
+        val pillarColor = 0xFF475569L
+        // Left front compound wall segment (yardMinX -> gate left pillar)
+        if (gateX - gateHalfW > yardMinX + 0.8f) {
+            addWallSegment(tri, yardMinX, compoundZ, gateX - gateHalfW, compoundZ, 0.14f, 0.14f + compoundWallH, 0.75f, compoundColor)
+            addWallSegment(tri, yardMinX, compoundZ, gateX - gateHalfW, compoundZ, 0.14f + compoundWallH, 0.14f + compoundWallH + 0.25f, 0.95f, pillarColor)
+        }
+        // Right front compound wall segment (gate right pillar -> yardMaxX)
+        if (yardMaxX > gateX + gateHalfW + 0.8f) {
+            addWallSegment(tri, gateX + gateHalfW, compoundZ, yardMaxX, compoundZ, 0.14f, 0.14f + compoundWallH, 0.75f, compoundColor)
+            addWallSegment(tri, gateX + gateHalfW, compoundZ, yardMaxX, compoundZ, 0.14f + compoundWallH, 0.14f + compoundWallH + 0.25f, 0.95f, pillarColor)
+        }
+        // Left & right front yard return boundary walls
+        addWallSegment(tri, yardMinX, to3DZ(geom.minY), yardMinX, compoundZ, 0.14f, 0.14f + compoundWallH, 0.7f, compoundColor)
+        addWallSegment(tri, yardMaxX, to3DZ(geom.minY), yardMaxX, compoundZ, 0.14f, 0.14f + compoundWallH, 0.7f, compoundColor)
+        // Corner & Main Gate Pillars with golden cap lamps
+        listOf(yardMinX, gateX - gateHalfW, gateX + gateHalfW, yardMaxX).forEach { px ->
+            val isGatePillar = abs(px - (gateX - gateHalfW)) < 0.1f || abs(px - (gateX + gateHalfW)) < 0.1f
+            val ph = if (isGatePillar) compoundWallH + 1.4f else compoundWallH + 0.5f
+            MeshPrimitives.addBox(tri, px - 0.65f, 0.14f, compoundZ - 0.65f, px + 0.65f, 0.14f + ph, compoundZ + 0.65f, 0xFF334155)
+            MeshPrimitives.addBox(tri, px - 0.75f, 0.14f + ph, compoundZ - 0.75f, px + 0.75f, 0.14f + ph + 0.28f, compoundZ + 0.75f, 0xFFD97706)
+            if (isGatePillar) {
+                // Warm gate pillar lamp
+                MeshPrimitives.addBox(tri, px - 0.32f, 0.14f + ph + 0.28f, compoundZ - 0.32f, px + 0.32f, 0.14f + ph + 0.95f, compoundZ + 0.32f, 0xFFFEF08A)
+            }
+        }
+        // If no explicit MAIN_GATE catalog object exists on ground floor, render default architectural open iron/wood gate leaves
+        val hasExplicitGate = groundFloor?.objects?.any { it.type == com.example.model.CatalogObjectType.MAIN_GATE } == true
+        if (!hasExplicitGate) {
+            val leafW = gateHalfW * 0.85f
+            val leafH = compoundWallH * 0.92f
+            // Open dual iron/wood gate leaves swung inward so entry is unmistakable
+            MeshPrimitives.addBox(tri, gateX - gateHalfW + 0.15f, 0.35f, compoundZ - leafW, gateX - gateHalfW + 0.45f, 0.35f + leafH, compoundZ - 0.1f, 0xFF78350F)
+            MeshPrimitives.addBox(tri, gateX + gateHalfW - 0.45f, 0.35f, compoundZ - leafW, gateX + gateHalfW - 0.15f, 0.35f + leafH, compoundZ - 0.1f, 0xFF78350F)
+        }
+        // Paved Stone Approach Pathway from MAIN GATE -> Front Steps -> MAIN ENTRANCE!
+        val entX = to3DX(navGround.mainEntrancePos.x)
+        val frontPlotZ = to3DZ(geom.minY)
+        val pathHalfW = 2.6f
+        MeshPrimitives.addBox(tri, min(gateX, entX) - pathHalfW, 0.14f, frontPlotZ, max(gateX, entX) + pathHalfW, 0.22f, compoundZ + 1.4f, 0xFFE2E8F0)
+        // Stepping stone accents along the pathway
+        var stepZ = frontPlotZ + 0.9f
+        while (stepZ < compoundZ + 0.5f) {
+            MeshPrimitives.addBox(tri, entX - 2.1f, 0.22f, stepZ, entX + 2.1f, 0.26f, stepZ + 0.9f, 0xFFCBD5E1)
+            stepZ += 1.4f
+        }
+
+        // 2. Plinth / Foundation Matching Exact Plot Quadrilateral + Front Entrance Steps aligned with Main Entrance!
         addQuadPrism(tri, quad3D, 0.14f, PLINTH_HEIGHT_FT, 0xFF6B7280, darkenSideFactor = 0.86f)
-        val stepCenterX = (quad3D[0].x + quad3D[1].x) * 0.5f
+        val stepCenterX = entX.coerceIn(to3DX(geom.minX) + 3.5f, to3DX(geom.maxX) - 3.5f)
         val stepFrontZ = (quad3D[0].y + quad3D[1].y) * 0.5f
         for (s in 0 until 3) {
             val sh0 = 0.14f + s * ((PLINTH_HEIGHT_FT - 0.14f) / 3f)
             val sh1 = 0.14f + (s + 1) * ((PLINTH_HEIGHT_FT - 0.14f) / 3f)
-            val depthOut = (3 - s) * 0.9f
-            MeshPrimitives.addBox(tri, stepCenterX - 3.2f, sh0, stepFrontZ, stepCenterX + 3.2f, sh1, stepFrontZ + depthOut, 0xFF9CA3AF)
+            val depthOut = (3 - s) * 0.95f
+            MeshPrimitives.addBox(tri, stepCenterX - 3.0f, sh0, stepFrontZ, stepCenterX + 3.0f, sh1, stepFrontZ + depthOut, 0xFF9CA3AF)
         }
 
-        val sortedFloors = project.floors.sortedBy { it.floorIndex }
-        val visibleFloors = if (viewerSettings.showAllFloors) {
+        val visibleFloors = if (viewerSettings.showAllFloors && !isCutaway) {
             sortedFloors
         } else {
             listOfNotNull(sortedFloors.firstOrNull { it.floorIndex == activeFloorIndex } ?: sortedFloors.firstOrNull())
@@ -192,11 +263,17 @@ object HouseMeshBuilder {
         var highestY = PLINTH_HEIGHT_FT
 
         val effectiveExtWallColor = applyWallMaterialColor(style.exteriorWallColor, style.wallMaterial)
+        val transparentWallBuilder = if (isTransparentWalls) FloatListBuilder(16000) else null
 
         for (floor in visibleFloors) {
             val baseY = PLINTH_HEIGHT_FT + floor.floorIndex * storyHeight
             val slabTopY = baseY + SLAB_THICKNESS_FT
-            val wallTopY = slabTopY + wallH
+            val effectiveWallH = when {
+                isCutaway -> cutWallH
+                viewerSettings.showExteriorWalls -> wallH
+                else -> 1.15f
+            }
+            val wallTopY = slabTopY + effectiveWallH
             highestY = max(highestY, wallTopY)
 
             // 3. Floor Concrete Slab + Material Finish
@@ -205,34 +282,15 @@ object HouseMeshBuilder {
                 addQuadPerimeterBand(tri, quad3D, baseY - 0.05f, slabTopY + 0.05f, 0.18f, style.trimColor)
             }
 
-            // 4. Exterior Perimeter Walls WITH REAL DOOR/WINDOW OPENING CUTOUTS!
-            val extWallHeight = if (viewerSettings.showExteriorWalls) wallH else 1.15f
-            for (i in 0 until 4) {
-                val pA = quad3D[i]
-                val pB = quad3D[(i + 1) % 4]
-                if (viewerSettings.showExteriorWalls) {
-                    addWallSegmentWithOpenings(
-                        tri = tri,
-                        ax = pA.x, az = pA.y,
-                        bx = pB.x, bz = pB.y,
-                        slabTopY = slabTopY,
-                        wallH = extWallHeight,
-                        thickness = wallT,
-                        colorHex = effectiveExtWallColor,
-                        wallMaterial = style.wallMaterial,
-                        openings = floor.openings,
-                        cx = cx, cy = cy
-                    )
-                } else {
-                    addWallSegment(tri, pA.x, pA.y, pB.x, pB.y, slabTopY, slabTopY + extWallHeight, wallT, effectiveExtWallColor)
-                }
-            }
-
-            // 5. Room Floor Tiles + Partition Walls (with door/window opening cutouts!) + Ceiling Design
+            // 4. Room Floor Tiles + Ceiling Details (opaque first!)
             val partitionT = (wallT * 0.56f).coerceIn(0.32f, 0.72f)
-            val interiorH = if (viewerSettings.showExteriorWalls) wallH - 0.06f else wallH * 0.86f
+            val interiorH = when {
+                isCutaway -> cutWallH
+                viewerSettings.showExteriorWalls -> wallH - 0.06f
+                else -> wallH * 0.42f
+            }
             for (room in floor.rooms) {
-                addRoomGeometry(
+                addRoomFloorAndCeiling(
                     tri = tri,
                     lines = lines,
                     room = room,
@@ -240,31 +298,34 @@ object HouseMeshBuilder {
                     cy = cy,
                     slabTopY = slabTopY,
                     wallH = interiorH,
-                    partitionT = partitionT,
                     style = style,
-                    openings = floor.openings,
-                    showCeilingDetail = viewerSettings.showRoof || floor.floorIndex < sortedFloors.lastIndex
+                    showCeilingDetail = effectiveShowRoof || (floor.floorIndex < sortedFloors.lastIndex && !isCutaway && !isTransparentWalls)
                 )
             }
 
-            // 6. Doors & Windows (Real 3D Frames, Glazing & Animated Open/Close Doors)
-            if (viewerSettings.showExteriorWalls) {
-                for (opening in floor.openings) {
-                    ComponentMeshBuilder.addOpening3D(
-                        tri = tri,
-                        opening = opening,
-                        cx = cx,
-                        cy = cy,
-                        slabTopY = slabTopY,
-                        wallH = wallH,
-                        wallT = wallT,
-                        style = style,
-                        globalDoorOpenFactor = doorOpenAnimProgress
-                    )
-                }
+            // 5. Doors & Windows — ALWAYS visible (in normal, transparent, cutaway, and walls-off modes!)
+            val openingMaxH = if (isCutaway) cutWallH else wallH
+            for (opening in floor.openings) {
+                val effectiveOpening = if (isCutaway && opening.type == OpeningType.DOOR) {
+                    opening.copy(heightFt = min(opening.heightFt, cutWallH - 0.1f))
+                } else if (isCutaway && opening.type == OpeningType.WINDOW) {
+                    val adjSill = min(opening.sillHeightFt, 2.2f)
+                    opening.copy(sillHeightFt = adjSill, heightFt = (cutWallH - adjSill - 0.15f).coerceAtLeast(1.0f))
+                } else opening
+                ComponentMeshBuilder.addOpening3D(
+                    tri = tri,
+                    opening = effectiveOpening,
+                    cx = cx,
+                    cy = cy,
+                    slabTopY = slabTopY,
+                    wallH = openingMaxH,
+                    wallT = wallT,
+                    style = style,
+                    globalDoorOpenFactor = doorOpenAnimProgress
+                )
             }
 
-            // 7. 3D Staircases (Straight, L-Shaped, U-Shaped, Spiral)
+            // 6. 3D Staircases
             for (stair in floor.stairs) {
                 ComponentMeshBuilder.addStair3D(
                     tri = tri,
@@ -272,15 +333,16 @@ object HouseMeshBuilder {
                     cx = cx,
                     cy = cy,
                     slabTopY = slabTopY,
-                    riseTotal = storyHeight,
+                    riseTotal = if (isCutaway) min(storyHeight, cutWallH + 1.2f) else storyHeight,
                     trimColor = style.trimColor
                 )
             }
 
-            // 8. All Placed Construction Library 3D Objects (Furniture, Kitchen/Bath, Electrical, Exterior)
+            // 7. Placed 3D Objects (Furniture, Kitchen/Bath, Electrical, Exterior)
             for (obj in floor.objects) {
+                if (isCutaway && obj.elevationFt > cutWallH) continue
                 val objBaseY = if (obj.type.category == com.example.model.ComponentCategory.EXTERIOR && floor.floorIndex == 0) {
-                    0.14f // Exterior items on Ground Floor sit cleanly on the yard/ground!
+                    0.14f
                 } else {
                     slabTopY
                 }
@@ -293,10 +355,87 @@ object HouseMeshBuilder {
                     wallH = wallH
                 )
             }
+
+            // 8. 3D Colored Walking Paths + Entrance Arrow (synchronized with 2D & Validation Engine!)
+            if (viewerSettings.showWalkingRoutes && (floor.floorIndex == activeFloorIndex || visibleFloors.size == 1)) {
+                val floorNav = if (floor.floorIndex == activeFloorIndex && navigationReport != null) {
+                    navigationReport
+                } else {
+                    LayoutNavigationEngine.analyze(floor, geom)
+                }
+                addWalkingRoutes3D(
+                    tri = tri,
+                    nav = floorNav,
+                    cx = cx,
+                    cy = cy,
+                    slabTopY = slabTopY,
+                    isGroundFloor = floor.floorIndex == 0,
+                    highlight = viewerSettings.highlightRoutes
+                )
+            }
+
+            // 9. Exterior Perimeter Walls & Interior Partition Walls (opaque OR buffered into transparentWallBuilder)
+            val wallTargetTri = transparentWallBuilder ?: tri
+            val extColorWithAlpha = if (isTransparentWalls) withAlpha(effectiveExtWallColor, 0x48) else effectiveExtWallColor
+            val intColorWithAlpha = if (isTransparentWalls) withAlpha(style.interiorWallColor, 0x48) else style.interiorWallColor
+
+            // Identify front porch span so the front exterior wall stays OPEN for the porch & Main Entrance!
+            val frontPorch = floor.rooms.firstOrNull { it.type == RoomType.BALCONY && it.yFt <= geom.minY + 2.5f }
+            val porchGapOpening = if (frontPorch != null) {
+                OpeningItem(
+                    type = OpeningType.DOOR,
+                    xFt = frontPorch.xFt + frontPorch.widthFt * 0.5f,
+                    yFt = geom.minY,
+                    widthFt = (frontPorch.widthFt - 1.2f).coerceAtLeast(4.0f),
+                    heightFt = (wallH - 1.0f).coerceAtLeast(7.5f),
+                    rotationDeg = 0
+                )
+            } else null
+            val frontWallOpenings = if (porchGapOpening != null) floor.openings + porchGapOpening else floor.openings
+
+            for (i in 0 until 4) {
+                val pA = quad3D[i]
+                val pB = quad3D[(i + 1) % 4]
+                val opsForEdge = if (i == 0) frontWallOpenings else floor.openings
+                if (viewerSettings.showExteriorWalls || isCutaway) {
+                    addWallSegmentWithOpenings(
+                        tri = wallTargetTri,
+                        ax = pA.x, az = pA.y,
+                        bx = pB.x, bz = pB.y,
+                        slabTopY = slabTopY,
+                        wallH = effectiveWallH,
+                        thickness = wallT,
+                        colorHex = extColorWithAlpha,
+                        wallMaterial = if (isTransparentWalls) WallMaterial.PLASTER_PAINT else style.wallMaterial,
+                        openings = opsForEdge,
+                        cx = cx, cy = cy,
+                        addCutawayCap = isCutaway
+                    )
+                } else {
+                    addWallSegment(wallTargetTri, pA.x, pA.y, pB.x, pB.y, slabTopY, slabTopY + effectiveWallH, wallT, extColorWithAlpha)
+                }
+            }
+
+            // Room interior partition walls
+            for (room in floor.rooms) {
+                addRoomPartitionWalls(
+                    tri = wallTargetTri,
+                    room = room,
+                    cx = cx,
+                    cy = cy,
+                    slabTopY = slabTopY,
+                    wallH = interiorH,
+                    partitionT = partitionT,
+                    wallColorHex = intColorWithAlpha,
+                    style = style,
+                    openings = floor.openings,
+                    isCutaway = isCutaway
+                )
+            }
         }
 
-        // 9. Roof Structure
-        if (viewerSettings.showRoof && visibleFloors.isNotEmpty()) {
+        // 10. Roof Structure (hidden automatically in Cutaway & Transparent Walls modes)
+        if (effectiveShowRoof && visibleFloors.isNotEmpty()) {
             val roofBaseY = highestY
             when (style.roofStyle) {
                 RoofStyle.FLAT_PARAPET -> {
@@ -355,18 +494,100 @@ object HouseMeshBuilder {
             }
         }
 
-        val triArr = tri.toFloatArray()
+        // Append translucent walls LAST so alpha blending cleanly reveals interior rooms, doors & walking routes!
+        val triArr = if (transparentWallBuilder != null) {
+            val opaque = tri.toFloatArray()
+            val trans = transparentWallBuilder.toFloatArray()
+            FloatArray(opaque.size + trans.size).also { out ->
+                opaque.copyInto(out, 0)
+                trans.copyInto(out, opaque.size)
+            }
+        } else {
+            tri.toFloatArray()
+        }
         val lineArr = lines.toFloatArray()
         return HouseMeshData(
             triangleVertices = triArr,
             triangleVertexCount = triArr.size / 10,
             lineVertices = lineArr,
             lineVertexCount = lineArr.size / 7,
-            modelSpanFt = span,
+            modelSpanFt = span + 8f,
             totalHeightFt = highestY,
             centerX = cx,
             centerY = cy
         )
+    }
+
+    private fun withAlpha(colorHex: Long, alphaByte: Int): Long =
+        ((alphaByte.toLong() and 0xFFL) shl 24) or (colorHex and 0x00FFFFFFL)
+
+    /**
+     * Renders colored 3D walking route ribbons and directional arrowheads from Main Gate ->
+     * Main Entrance -> Living Hall -> Passage -> Bedrooms, Kitchen, Bathroom, and Toilet.
+     */
+    private fun addWalkingRoutes3D(
+        tri: FloatListBuilder,
+        nav: LayoutNavigationReport,
+        cx: Float,
+        cy: Float,
+        slabTopY: Float,
+        isGroundFloor: Boolean,
+        highlight: Boolean
+    ) {
+        val ribbonW = if (highlight) 0.78f else 0.44f
+        val ribbonH = if (highlight) 0.22f else 0.12f
+        val arrowLen = if (highlight) 1.55f else 1.05f
+        val arrowHalfW = if (highlight) 0.92f else 0.62f
+
+        for (route in nav.routes) {
+            val pts = route.waypoints
+            if (pts.size < 2) continue
+            val col = route.kind.colorHex
+            for (i in 0 until pts.lastIndex) {
+                val a = pts[i]
+                val b = pts[i + 1]
+                val ax = a.x - cx; val az = -(a.y - cy)
+                val bx = b.x - cx; val bz = -(b.y - cy)
+                val segY = if (isGroundFloor && (a.y < 0.2f || b.y < 0.2f)) 0.28f else slabTopY + 0.14f
+                addWallSegment(tri, ax, az, bx, bz, segY, segY + ribbonH, ribbonW, col)
+
+                val dx = bx - ax
+                val dz = bz - az
+                val len = hypot(dx.toDouble(), dz.toDouble()).toFloat()
+                if (len >= 1.8f) {
+                    val ux = dx / len; val uz = dz / len
+                    val px = -uz; val pz = ux
+                    val tipX = ax + dx * 0.62f; val tipZ = az + dz * 0.62f
+                    val baseX = tipX - ux * arrowLen; val baseZ = tipZ - uz * arrowLen
+                    val ay = segY + ribbonH + 0.04f
+                    MeshPrimitives.addColoredTriangle(
+                        tri,
+                        tipX, ay, tipZ,
+                        baseX + px * arrowHalfW, ay, baseZ + pz * arrowHalfW,
+                        baseX - px * arrowHalfW, ay, baseZ - pz * arrowHalfW,
+                        col
+                    )
+                }
+            }
+        }
+
+        // Bold glowing MAIN ENTRANCE inward arrow on Ground Floor threshold
+        if (isGroundFloor) {
+            val ex = nav.mainEntrancePos.x - cx
+            val ez = -(nav.mainEntrancePos.y - cy)
+            val ay = slabTopY + 0.24f
+            val arrowCol = 0xFF059669L
+            // Arrow shaft pointing -Z (inside house)
+            MeshPrimitives.addBox(tri, ex - 0.35f, ay - 0.08f, ez - 0.8f, ex + 0.35f, ay, ez + 1.8f, arrowCol)
+            // Arrowhead pointing inside Living Hall
+            MeshPrimitives.addColoredTriangle(
+                tri,
+                ex, ay + 0.03f, ez - 2.2f,
+                ex + 1.05f, ay + 0.03f, ez - 0.6f,
+                ex - 1.05f, ay + 0.03f, ez - 0.6f,
+                0xFF10B981L
+            )
+        }
     }
 
     private fun applyWallMaterialColor(baseHex: Long, material: WallMaterial): Long = when (material) {
@@ -399,7 +620,8 @@ object HouseMeshBuilder {
         colorHex: Long,
         wallMaterial: WallMaterial,
         openings: List<OpeningItem>,
-        cx: Float, cy: Float
+        cx: Float, cy: Float,
+        addCutawayCap: Boolean = false
     ) {
         val dx = bx - ax
         val dz = bz - az
@@ -412,7 +634,6 @@ object HouseMeshBuilder {
         val cuts = mutableListOf<CutInterval>()
         for (op in openings) {
             val opHoriz = (op.rotationDeg % 180) == 0
-            // Check orientation match for rectangular walls (or allow diagonal plot edges if close)
             val isAxisAligned = abs(dx) < 0.25f || abs(dz) < 0.25f
             if (isAxisAligned && (opHoriz != wallIsHoriz)) continue
 
@@ -428,19 +649,27 @@ object HouseMeshBuilder {
                 val s = (proj - halfW).coerceIn(0.1f, segLen - 0.1f)
                 val e = (proj + halfW).coerceIn(0.1f, segLen - 0.1f)
                 if (e - s > 0.3f) {
-                    val sillY = if (op.type == OpeningType.DOOR) 0f else op.sillHeightFt.coerceIn(1.0f, wallH - 1.5f)
+                    val sillY = if (op.type == OpeningType.DOOR) 0f else op.sillHeightFt.coerceIn(1.0f, (wallH - 0.8f).coerceAtLeast(1.0f))
                     val topY = if (op.type == OpeningType.DOOR) {
-                        min(op.heightFt.coerceIn(5.5f, 9.2f), wallH - 0.3f)
+                        min(op.heightFt.coerceIn(3.6f, 9.2f), if (addCutawayCap) wallH else wallH - 0.3f)
                     } else {
-                        min(sillY + op.heightFt.coerceIn(1.2f, 6.5f), wallH - 0.3f)
+                        min(sillY + op.heightFt.coerceIn(1.0f, 6.5f), if (addCutawayCap) wallH else wallH - 0.3f)
                     }
                     cuts.add(CutInterval(s, e, sillY, topY))
                 }
             }
         }
 
+        val capColor = 0xFF1E293BL
+        fun emitSegment(sx: Float, sz: Float, ex: Float, ez: Float) {
+            addMaterialWallSegment(tri, sx, sz, ex, ez, slabTopY, slabTopY + wallH, thickness, colorHex, wallMaterial)
+            if (addCutawayCap) {
+                addWallSegment(tri, sx, sz, ex, ez, slabTopY + wallH, slabTopY + wallH + 0.14f, thickness + 0.04f, capColor)
+            }
+        }
+
         if (cuts.isEmpty()) {
-            addMaterialWallSegment(tri, ax, az, bx, bz, slabTopY, slabTopY + wallH, thickness, colorHex, wallMaterial)
+            emitSegment(ax, az, bx, bz)
             return
         }
 
@@ -450,7 +679,7 @@ object HouseMeshBuilder {
             if (cut.tStart > cursor + 0.05f) {
                 val p0x = ax + ux * cursor; val p0z = az + uz * cursor
                 val p1x = ax + ux * cut.tStart; val p1z = az + uz * cut.tStart
-                addMaterialWallSegment(tri, p0x, p0z, p1x, p1z, slabTopY, slabTopY + wallH, thickness, colorHex, wallMaterial)
+                emitSegment(p0x, p0z, p1x, p1z)
             }
             val c0x = ax + ux * cut.tStart; val c0z = az + uz * cut.tStart
             val c1x = ax + ux * cut.tEnd; val c1z = az + uz * cut.tEnd
@@ -458,15 +687,15 @@ object HouseMeshBuilder {
             if (cut.sillY > 0.15f) {
                 addWallSegment(tri, c0x, c0z, c1x, c1z, slabTopY, slabTopY + cut.sillY, thickness, colorHex)
             }
-            // Lintel header wall above door/window
-            if (wallH - cut.topY > 0.15f) {
+            // Lintel header wall above door/window (skip in cutaway mode so doors read cleanly from above!)
+            if (!addCutawayCap && wallH - cut.topY > 0.15f) {
                 addWallSegment(tri, c0x, c0z, c1x, c1z, slabTopY + cut.topY, slabTopY + wallH, thickness, colorHex)
             }
             cursor = max(cursor, cut.tEnd)
         }
         if (cursor < segLen - 0.05f) {
             val p0x = ax + ux * cursor; val p0z = az + uz * cursor
-            addMaterialWallSegment(tri, p0x, p0z, bx, bz, slabTopY, slabTopY + wallH, thickness, colorHex, wallMaterial)
+            emitSegment(p0x, p0z, bx, bz)
         }
     }
 
@@ -499,7 +728,7 @@ object HouseMeshBuilder {
         }
     }
 
-    private fun addRoomGeometry(
+    private fun addRoomFloorAndCeiling(
         tri: FloatListBuilder,
         lines: FloatListBuilder,
         room: RoomItem,
@@ -507,9 +736,7 @@ object HouseMeshBuilder {
         cy: Float,
         slabTopY: Float,
         wallH: Float,
-        partitionT: Float,
         style: BuildingStyle,
-        openings: List<OpeningItem>,
         showCeilingDetail: Boolean
     ) {
         val x0 = room.xFt - cx
@@ -519,16 +746,14 @@ object HouseMeshBuilder {
         val zMin = minOf(zFront, zBack)
         val zMax = maxOf(zFront, zBack)
 
-        // Room floor finish influenced by selected FloorMaterial + subtle tile/plank grid lines
         val tileColor = when (style.floorMaterial) {
-            FloorMaterial.HARDWOOD_OAK -> if (room.type == RoomType.BATHROOM || room.type == RoomType.TOILET) 0xFFCBD5E1 else 0xFFD2AE84
+            FloorMaterial.HARDWOOD_OAK -> if (room.type == RoomType.BATHROOM || room.type == RoomType.TOILET) 0xFFCBD5E1 else if (room.type == RoomType.PASSAGE) 0xFFE2D8C8 else 0xFFD2AE84
             FloorMaterial.POLISHED_GRANITE -> if (room.type == RoomType.BALCONY) 0xFF94A3B8 else 0xFF6B7280
             FloorMaterial.CERAMIC_TILES -> room.type.floor3DColorHex
-            FloorMaterial.ITALIAN_MARBLE -> if (room.type == RoomType.BALCONY) 0xFFC8B8A6 else 0xFFF5EFE6
+            FloorMaterial.ITALIAN_MARBLE -> if (room.type == RoomType.BALCONY) 0xFFC8B8A6 else if (room.type == RoomType.PASSAGE) 0xFFE8E2D8 else 0xFFF5EFE6
         }
         MeshPrimitives.addBox(tri, x0 + 0.06f, slabTopY, zMin + 0.06f, x1 - 0.06f, slabTopY + 0.08f, zMax - 0.06f, tileColor)
 
-        // Subtle floor tile / hardwood plank lines
         val tileStep = if (style.floorMaterial == FloorMaterial.HARDWOOD_OAK) 1.5f else 2.5f
         var tx = x0 + tileStep
         while (tx < x1 - 0.2f) {
@@ -545,34 +770,32 @@ object HouseMeshBuilder {
 
         if (room.type == RoomType.BALCONY) {
             val railY = slabTopY + 3.1f
-            addWallSegment(tri, x0, zMax, x1, zMax, slabTopY, slabTopY + 1.0f, 0.4f, style.exteriorWallColor)
-            addWallSegment(tri, x0, zMax, x1, zMax, railY - 0.18f, railY, 0.22f, style.trimColor)
-            addWallSegment(tri, x0 + 0.2f, zMax, x1 - 0.2f, zMax, slabTopY + 1.0f, railY - 0.2f, 0.08f, 0x997DD3FC)
+            // Leave center opening for front porch steps / Main Gate entry!
+            val midX = (x0 + x1) * 0.5f
+            val gapHalf = 2.6f
+            if (midX - gapHalf > x0 + 0.4f) {
+                addWallSegment(tri, x0, zMax, midX - gapHalf, zMax, slabTopY, slabTopY + 1.0f, 0.38f, style.exteriorWallColor)
+                addWallSegment(tri, x0, zMax, midX - gapHalf, zMax, railY - 0.18f, railY, 0.22f, style.trimColor)
+            }
+            if (x1 > midX + gapHalf + 0.4f) {
+                addWallSegment(tri, midX + gapHalf, zMax, x1, zMax, slabTopY, slabTopY + 1.0f, 0.38f, style.exteriorWallColor)
+                addWallSegment(tri, midX + gapHalf, zMax, x1, zMax, railY - 0.18f, railY, 0.22f, style.trimColor)
+            }
             MeshPrimitives.addBox(tri, x0 - 0.2f, slabTopY, zMax - 0.2f, x0 + 0.2f, slabTopY + wallH, zMax + 0.2f, style.exteriorWallColor)
             MeshPrimitives.addBox(tri, x1 - 0.2f, slabTopY, zMax - 0.2f, x1 + 0.2f, slabTopY + wallH, zMax + 0.2f, style.exteriorWallColor)
             return
         }
 
-        // 4 interior partition walls WITH REAL DOOR/WINDOW OPENING CUTOUTS!
-        val c = style.interiorWallColor
-        addWallSegmentWithOpenings(tri, x0, zMin, x1, zMin, slabTopY, wallH, partitionT, c, WallMaterial.PLASTER_PAINT, openings, cx, cy)
-        addWallSegmentWithOpenings(tri, x0, zMax, x1, zMax, slabTopY, wallH, partitionT, c, WallMaterial.PLASTER_PAINT, openings, cx, cy)
-        addWallSegmentWithOpenings(tri, x0, zMin, x0, zMax, slabTopY, wallH, partitionT, c, WallMaterial.PLASTER_PAINT, openings, cx, cy)
-        addWallSegmentWithOpenings(tri, x1, zMin, x1, zMax, slabTopY, wallH, partitionT, c, WallMaterial.PLASTER_PAINT, openings, cx, cy)
-
-        // Ceiling Design (visible inside First-Person Walkthrough!)
-        if (showCeilingDetail) {
+        if (showCeilingDetail && room.type != RoomType.PASSAGE) {
             val ceilY = slabTopY + wallH
             when (style.ceilingStyle) {
                 CeilingStyle.COFFERED_POP -> {
-                    // Perimeter recessed POP ceiling tray + warm cove strip
                     val trayW = min(1.4f, (x1 - x0) * 0.18f)
                     val trayD = min(1.4f, (zMax - zMin) * 0.18f)
                     MeshPrimitives.addBox(tri, x0 + 0.2f, ceilY - 0.45f, zMin + 0.2f, x1 - 0.2f, ceilY - 0.05f, zMin + trayD, 0xFFF8FAFC)
                     MeshPrimitives.addBox(tri, x0 + 0.2f, ceilY - 0.45f, zMax - trayD, x1 - 0.2f, ceilY - 0.05f, zMax - 0.2f, 0xFFF8FAFC)
                     MeshPrimitives.addBox(tri, x0 + 0.2f, ceilY - 0.45f, zMin + trayD, x0 + trayW, ceilY - 0.05f, zMax - trayD, 0xFFF8FAFC)
                     MeshPrimitives.addBox(tri, x1 - trayW, ceilY - 0.45f, zMin + trayD, x1 - 0.2f, ceilY - 0.05f, zMax - trayD, 0xFFF8FAFC)
-                    // Subtle warm cove light trim
                     MeshPrimitives.addBox(tri, x0 + trayW, ceilY - 0.35f, zMin + trayD, x1 - trayW, ceilY - 0.25f, zMin + trayD + 0.12f, 0xFFFEF08A)
                 }
                 CeilingStyle.WOODEN_BEAMS -> {
@@ -585,6 +808,33 @@ object HouseMeshBuilder {
                 CeilingStyle.PLAIN_WHITE -> Unit
             }
         }
+    }
+
+    private fun addRoomPartitionWalls(
+        tri: FloatListBuilder,
+        room: RoomItem,
+        cx: Float,
+        cy: Float,
+        slabTopY: Float,
+        wallH: Float,
+        partitionT: Float,
+        wallColorHex: Long,
+        style: BuildingStyle,
+        openings: List<OpeningItem>,
+        isCutaway: Boolean
+    ) {
+        if (room.type == RoomType.BALCONY) return
+        val x0 = room.xFt - cx
+        val x1 = (room.xFt + room.widthFt) - cx
+        val zFront = -(room.yFt - cy)
+        val zBack = -((room.yFt + room.lengthFt) - cy)
+        val zMin = minOf(zFront, zBack)
+        val zMax = maxOf(zFront, zBack)
+
+        addWallSegmentWithOpenings(tri, x0, zMin, x1, zMin, slabTopY, wallH, partitionT, wallColorHex, WallMaterial.PLASTER_PAINT, openings, cx, cy, addCutawayCap = isCutaway)
+        addWallSegmentWithOpenings(tri, x0, zMax, x1, zMax, slabTopY, wallH, partitionT, wallColorHex, WallMaterial.PLASTER_PAINT, openings, cx, cy, addCutawayCap = isCutaway)
+        addWallSegmentWithOpenings(tri, x0, zMin, x0, zMax, slabTopY, wallH, partitionT, wallColorHex, WallMaterial.PLASTER_PAINT, openings, cx, cy, addCutawayCap = isCutaway)
+        addWallSegmentWithOpenings(tri, x1, zMin, x1, zMax, slabTopY, wallH, partitionT, wallColorHex, WallMaterial.PLASTER_PAINT, openings, cx, cy, addCutawayCap = isCutaway)
     }
 
     private fun expandQuad(quad: List<Point2D>, amount: Float): List<Point2D> {

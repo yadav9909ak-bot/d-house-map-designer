@@ -475,5 +475,122 @@ class HouseDesignerTests {
         assertEquals(com.example.model.FloorMaterial.POLISHED_GRANITE, vm.uiState.value.project.style.floorMaterial)
         assertEquals(com.example.model.CeilingStyle.COFFERED_POP, vm.uiState.value.project.style.ceilingStyle)
     }
+
+    @Test
+    fun defaultWalkableLayoutsPassAllNavigationAndAccessibilityChecks() {
+        val plot = PlotSpec(PlotShapeMode.RECTANGULAR, 30f, 30f, 40f, 40f)
+        val solved = PlotGeometrySolver.solve(plot)
+
+        // Ground floor: Main Gate -> Main Entrance -> Living Hall -> Passage -> Bedrooms, Kitchen, Bathroom, Toilet
+        val groundFloor = SmartLayoutGenerator.generateDefaultFloor(0, plot, solved)
+        val groundReport = com.example.geometry.LayoutNavigationEngine.analyze(groundFloor, solved)
+        assertTrue("Ground floor should pass navigation validation: ${groundReport.issues}", groundReport.isValid)
+        assertTrue("Ground floor should have zero validation issues: ${groundReport.issues}", groundReport.issues.isEmpty())
+        assertEquals(groundReport.totalCheckableRooms, groundReport.accessibleRoomsCount)
+        assertTrue(groundReport.routes.any { it.kind == com.example.geometry.WalkingRouteKind.MAIN_ENTRY })
+        assertTrue(groundReport.routes.any { it.kind == com.example.geometry.WalkingRouteKind.TO_BEDROOMS })
+        assertTrue(groundReport.routes.any { it.kind == com.example.geometry.WalkingRouteKind.TO_KITCHEN })
+        assertTrue(groundReport.routes.any { it.kind == com.example.geometry.WalkingRouteKind.TO_BATH_TOILET })
+        assertTrue(groundFloor.rooms.any { it.type == com.example.model.RoomType.BATHROOM })
+        assertTrue(groundFloor.rooms.any { it.type == com.example.model.RoomType.TOILET })
+
+        // First floor also passes validation with zero issues
+        val firstFloor = SmartLayoutGenerator.generateDefaultFloor(1, plot, solved)
+        val firstReport = com.example.geometry.LayoutNavigationEngine.analyze(firstFloor, solved)
+        assertTrue("First floor should pass navigation validation: ${firstReport.issues}", firstReport.isValid)
+        assertTrue("First floor should have zero validation issues: ${firstReport.issues}", firstReport.issues.isEmpty())
+    }
+
+    @Test
+    fun navigationEngineDetectsDoorlessRoomsBathroomViaBedroomAndBlockedDoorways() {
+        val plot = PlotSpec(PlotShapeMode.RECTANGULAR, 30f, 30f, 40f, 40f)
+        val solved = PlotGeometrySolver.solve(plot)
+
+        val living = com.example.model.RoomItem(
+            id = "r_living", type = com.example.model.RoomType.LIVING_ROOM, customName = "Living",
+            xFt = 2f, yFt = 2f, widthFt = 14f, lengthFt = 14f
+        )
+        val bedroom = com.example.model.RoomItem(
+            id = "r_bed", type = com.example.model.RoomType.BEDROOM, customName = "Bedroom 1",
+            xFt = 2f, yFt = 16f, widthFt = 14f, lengthFt = 14f
+        )
+        val trappedToilet = com.example.model.RoomItem(
+            id = "r_toilet", type = com.example.model.RoomType.TOILET, customName = "Toilet",
+            xFt = 16f, yFt = 16f, widthFt = 8f, lengthFt = 8f
+        )
+        val doorlessKitchen = com.example.model.RoomItem(
+            id = "r_kitchen", type = com.example.model.RoomType.KITCHEN, customName = "Kitchen",
+            xFt = 16f, yFt = 2f, widthFt = 10f, lengthFt = 10f
+        )
+
+        val mainDoor = com.example.model.OpeningItem(
+            id = "d_main", type = com.example.model.OpeningType.DOOR,
+            xFt = 9f, yFt = 2f, widthFt = 4f, heightFt = 7.5f, rotationDeg = 0,
+            doorStyle = com.example.model.DoorStyle.MAIN_ENTRANCE
+        )
+        val bedDoor = com.example.model.OpeningItem(
+            id = "d_bed", type = com.example.model.OpeningType.DOOR,
+            xFt = 9f, yFt = 16f, widthFt = 3.2f, heightFt = 7f, rotationDeg = 0,
+            doorStyle = com.example.model.DoorStyle.BEDROOM
+        )
+        // Toilet door opens ONLY into Bedroom (no passage!)
+        val toiletDoor = com.example.model.OpeningItem(
+            id = "d_toilet", type = com.example.model.OpeningType.DOOR,
+            xFt = 16f, yFt = 20f, widthFt = 2.6f, heightFt = 7f, rotationDeg = 90,
+            doorStyle = com.example.model.DoorStyle.BATHROOM
+        )
+        // Sofa placed right on top of the Bedroom doorway!
+        val blockingSofa = com.example.model.CatalogObjectItem(
+            id = "obj_block", type = com.example.model.CatalogObjectType.SOFA,
+            xFt = 9f, yFt = 16.2f, widthFt = 6f, depthFt = 3f, heightFt = 3f
+        )
+
+        val brokenFloor = com.example.model.FloorPlanData(
+            floorIndex = 0,
+            rooms = listOf(living, bedroom, trappedToilet, doorlessKitchen),
+            openings = listOf(mainDoor, bedDoor, toiletDoor),
+            objects = listOf(blockingSofa)
+        )
+
+        val report = com.example.geometry.LayoutNavigationEngine.analyze(brokenFloor, solved)
+        assertFalse(report.isValid)
+        assertTrue("Must flag doorless kitchen", report.issues.any { it.code == "ROOM_NO_DOOR_r_kitchen" })
+        assertTrue("Must flag toilet reachable only via bedroom", report.issues.any { it.code == "BATH_VIA_BEDROOM_r_toilet" })
+        assertTrue("Must flag furniture blocking bedroom doorway", report.issues.any { it.code == "DOOR_BLOCKED_d_bed" })
+    }
+
+    @Test
+    fun meshBuilderSupportsCutawayTransparentWallsAndWalkingRoutes() {
+        val plot = PlotSpec(PlotShapeMode.RECTANGULAR, 30f, 30f, 40f, 40f)
+        val solved = PlotGeometrySolver.solve(plot)
+        val project = HouseProject(
+            name = "Walkable Duplex",
+            plot = plot,
+            floors = listOf(SmartLayoutGenerator.generateDefaultFloor(0, plot, solved))
+        )
+
+        val normalMesh = HouseMeshBuilder.build(
+            project, solved,
+            Viewer3DSettings(showRoof = true, showWalkingRoutes = true, cutawayMode = false, transparentWalls = false),
+            0
+        )
+        val cutawayMesh = HouseMeshBuilder.build(
+            project, solved,
+            Viewer3DSettings(showRoof = true, showWalkingRoutes = true, highlightRoutes = true, cutawayMode = true),
+            0
+        )
+        val transparentMesh = HouseMeshBuilder.build(
+            project, solved,
+            Viewer3DSettings(showRoof = true, showWalkingRoutes = true, transparentWalls = true),
+            0
+        )
+
+        assertTrue(normalMesh.triangleVertexCount > 800)
+        assertTrue(cutawayMesh.triangleVertexCount > 800)
+        assertTrue(transparentMesh.triangleVertexCount > 800)
+        assertFalse(normalMesh.triangleVertices.contentEquals(cutawayMesh.triangleVertices))
+        assertFalse(normalMesh.triangleVertices.contentEquals(transparentMesh.triangleVertices))
+    }
 }
+
 

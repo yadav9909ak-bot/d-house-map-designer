@@ -1,11 +1,17 @@
 package com.example.render3d
 
 import com.example.model.CameraPreset
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
 class CameraController {
+    private val _cameraRevision = MutableStateFlow(0L)
+    val cameraRevision: StateFlow<Long> = _cameraRevision.asStateFlow()
+
     @Volatile var isFirstPerson: Boolean = false
         private set
 
@@ -40,6 +46,7 @@ class CameraController {
     fun updateModelBounds(spanFt: Float, totalHeightFt: Float) {
         modelSpanFt = spanFt.coerceIn(20f, 220f)
         modelHeightFt = totalHeightFt.coerceIn(10f, 60f)
+        _cameraRevision.value += 1L
     }
 
     @Synchronized
@@ -113,6 +120,7 @@ class CameraController {
                 fpPitchDeg = -2f
             }
         }
+        _cameraRevision.value += 1L
     }
 
     @Synchronized
@@ -125,6 +133,7 @@ class CameraController {
             yawDeg = (yawDeg - deltaX * 0.38f) % 360f
             pitchDeg = (pitchDeg + deltaY * 0.30f).coerceIn(4f, 88.5f)
         }
+        _cameraRevision.value += 1L
     }
 
     @Synchronized
@@ -135,6 +144,7 @@ class CameraController {
             walkFirstPerson(forward = (scaleFactor - 1f) * 8f, strafe = 0f)
         } else {
             distanceFt = (distanceFt / scaleFactor).coerceIn(12f, 220f)
+            _cameraRevision.value += 1L
         }
     }
 
@@ -146,6 +156,7 @@ class CameraController {
             walkFirstPerson(forward = if (zoomIn) 2.5f else -2.5f, strafe = 0f)
         } else {
             distanceFt = (distanceFt * factor).coerceIn(12f, 220f)
+            _cameraRevision.value += 1L
         }
     }
 
@@ -157,6 +168,7 @@ class CameraController {
         } else {
             targetY = (targetY + deltaFt).coerceIn(0f, modelHeightFt + 15f)
         }
+        _cameraRevision.value += 1L
     }
 
     @Synchronized
@@ -170,6 +182,7 @@ class CameraController {
         val limit = modelSpanFt * 0.75f
         fpX = (fpX + fwdX * forward + rightX * strafe).coerceIn(-limit, limit)
         fpZ = (fpZ + fwdZ * forward + rightZ * strafe).coerceIn(-limit, limit)
+        _cameraRevision.value += 1L
     }
 
     @Synchronized
@@ -196,6 +209,7 @@ class CameraController {
             targetZ = desiredTargetZ
             isAnimatingPreset = false
         }
+        _cameraRevision.value += 1L
         return !done
     }
 
@@ -239,5 +253,47 @@ class CameraController {
             val eyeZ = targetZ + horiz * cos(yawRad)
             CameraVectors(eyeX, eyeY, eyeZ, targetX, targetY, targetZ)
         }
+    }
+
+    /**
+     * Projects a 3D world coordinate (feet) to 2D viewport pixels using the exact same
+     * perspective and lookAt matrices as HouseGLRenderer.
+     */
+    @Synchronized
+    fun projectWorldToScreen(
+        worldX: Float,
+        worldY: Float,
+        worldZ: Float,
+        viewportWidthPx: Float,
+        viewportHeightPx: Float
+    ): Pair<Float, Float>? {
+        if (viewportWidthPx < 2f || viewportHeightPx < 2f) return null
+        val proj = FloatArray(16)
+        val view = FloatArray(16)
+        val mvp = FloatArray(16)
+        val aspect = viewportWidthPx / viewportHeightPx
+        android.opengl.Matrix.perspectiveM(proj, 0, 48f, aspect, 0.4f, 500f)
+        val cam = computeCameraVectors()
+        android.opengl.Matrix.setLookAtM(
+            view, 0,
+            cam.eyeX, cam.eyeY, cam.eyeZ,
+            cam.lookX, cam.lookY, cam.lookZ,
+            0f, 1f, 0f
+        )
+        android.opengl.Matrix.multiplyMM(mvp, 0, proj, 0, view, 0)
+
+        val worldVec = floatArrayOf(worldX, worldY, worldZ, 1f)
+        val clip = FloatArray(4)
+        android.opengl.Matrix.multiplyMV(clip, 0, mvp, 0, worldVec, 0)
+
+        val w = clip[3]
+        if (w <= 0.1f) return null
+        val ndcX = clip[0] / w
+        val ndcY = clip[1] / w
+        if (ndcX < -1.05f || ndcX > 1.05f || ndcY < -1.05f || ndcY > 1.05f) return null
+
+        val sx = (ndcX * 0.5f + 0.5f) * viewportWidthPx
+        val sy = (1f - (ndcY * 0.5f + 0.5f)) * viewportHeightPx
+        return sx to sy
     }
 }

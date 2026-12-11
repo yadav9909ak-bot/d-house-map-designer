@@ -117,7 +117,8 @@ enum class RoomType(
     BATHROOM(0xFFCFFAFE, 0xFFCBD5E1, 6f, 8f),
     TOILET(0xFFE0E7FF, 0xFFCBD5E1, 5f, 6f),
     DINING_ROOM(0xFFD1FAE5, 0xFFE6DCCB, 10f, 12f),
-    BALCONY(0xFFDCFCE7, 0xFFB8A38E, 10f, 5f)
+    BALCONY(0xFFDCFCE7, 0xFFB8A38E, 10f, 5f),
+    PASSAGE(0xFFF1F5F9, 0xFFE7E0D3, 6f, 10f)
 }
 
 enum class OpeningType { DOOR, WINDOW }
@@ -250,6 +251,11 @@ data class HouseProject(
 data class Viewer3DSettings(
     val showRoof: Boolean = true,
     val showExteriorWalls: Boolean = true,
+    val transparentWalls: Boolean = false,
+    val cutawayMode: Boolean = false,
+    val showRoomLabels: Boolean = true,
+    val showWalkingRoutes: Boolean = true,
+    val highlightRoutes: Boolean = false,
     val showAllFloors: Boolean = true,
     val activePreset: CameraPreset = CameraPreset.ORBIT_3D,
     val isFullScreen: Boolean = false,

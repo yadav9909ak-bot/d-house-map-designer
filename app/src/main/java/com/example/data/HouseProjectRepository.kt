@@ -44,7 +44,18 @@ class HouseProjectRepository(private val dao: HouseProjectDao) {
         }
         val latestEntity = dao.getLatestProject()
         if (latestEntity != null) {
-            return ProjectJsonCodec.decode(latestEntity.id, latestEntity.payloadJson, latestEntity.name)
+            val decoded = ProjectJsonCodec.decode(latestEntity.id, latestEntity.payloadJson, latestEntity.name)
+            // Upgrade unmodified legacy starter plan to the new walkable layout with Main Gate & Passage
+            val hasPassage = decoded.floors.firstOrNull()?.rooms?.any { it.type == com.example.model.RoomType.PASSAGE } == true
+            if (count == 1 && decoded.name == "Duplex Villa 30×40" && !hasPassage) {
+                val upgradedFloors = decoded.floors.map { fl ->
+                    SmartLayoutGenerator.generateDefaultFloor(fl.floorIndex, decoded.plot)
+                }
+                val upgraded = decoded.copy(floors = upgradedFloors, updatedAt = System.currentTimeMillis())
+                saveProject(upgraded)
+                return upgraded
+            }
+            return decoded
         }
         val plot = PlotSpec()
         return HouseProject(

@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,21 +16,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoorFront
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.Highlight
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MeetingRoom
 import androidx.compose.material.icons.filled.Rotate90DegreesCw
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.SensorDoor
 import androidx.compose.material.icons.filled.Stairs
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Window
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -56,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -90,6 +99,8 @@ fun FloorPlanScreen(
     val floor = state.activeFloor
     var zoom by remember { mutableFloatStateOf(1f) }
     var showAddRoomDialog by remember { mutableStateOf(false) }
+    var showLegendDialog by remember { mutableStateOf(false) }
+    var showValidationDialog by remember { mutableStateOf(false) }
     var editingRoom by remember { mutableStateOf<RoomItem?>(null) }
     var editingOpening by remember { mutableStateOf<OpeningItem?>(null) }
     var editingStair by remember { mutableStateOf<StairItem?>(null) }
@@ -152,6 +163,30 @@ fun FloorPlanScreen(
                 leadingIcon = { Icon(Icons.Default.GridOn, contentDescription = null, modifier = Modifier.size(15.dp)) },
                 label = { Text(AppStrings.tr(lang, "Wall Snap", "वॉल स्नैप"), style = MaterialTheme.typography.labelSmall) },
                 modifier = Modifier.testTag("toggle_wall_snap")
+            )
+
+            FilterChip(
+                selected = state.viewerSettings.showWalkingRoutes,
+                onClick = viewModel::toggleWalkingRoutes,
+                leadingIcon = { Icon(Icons.Default.Route, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                label = { Text(AppStrings.tr(lang, "Routes", "रास्ते"), style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier.testTag("toggle_2d_routes")
+            )
+
+            FilterChip(
+                selected = state.viewerSettings.highlightRoutes,
+                onClick = viewModel::toggleHighlightRoutes,
+                leadingIcon = { Icon(Icons.Default.Highlight, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                label = { Text(AppStrings.tr(lang, "Highlight", "हाइलाइट"), style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier.testTag("toggle_2d_highlight")
+            )
+
+            FilterChip(
+                selected = showLegendDialog,
+                onClick = { showLegendDialog = true },
+                leadingIcon = { Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                label = { Text(AppStrings.tr(lang, "Legend", "संकेत सूची"), style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier.testTag("open_2d_legend_button")
             )
         }
 
@@ -228,6 +263,9 @@ fun FloorPlanScreen(
             FloorPlan2DCanvas(
                 solvedPlot = state.solvedPlot,
                 floor = floor,
+                navigationReport = state.navigationReport,
+                showWalkingRoutes = state.viewerSettings.showWalkingRoutes,
+                highlightRoutes = state.viewerSettings.highlightRoutes,
                 selectedElement = state.selectedElement,
                 language = lang,
                 zoomMultiplier = zoom,
@@ -241,20 +279,41 @@ fun FloorPlanScreen(
                     .testTag("floor_plan_2d_canvas")
             )
 
+            // Live Architectural Access Validation Pill on Top-Left
+            val nav = state.navigationReport
+            val isOk = nav.isValid && nav.issues.isEmpty()
             Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                color = if (isOk) Color(0xFF065F46).copy(alpha = 0.92f) else Color(0xFFB91C1C).copy(alpha = 0.92f),
                 shape = RoundedCornerShape(10.dp),
                 tonalElevation = 2.dp,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(10.dp)
+                    .clickable { showValidationDialog = true }
+                    .testTag("validation_badge_2d")
             ) {
-                Text(
-                    text = AppStrings.tr(lang, "Drag rooms & 3D objects • Auto wall snap", "कमरे व 3D ऑब्जेक्ट्स खींचकर रखें"),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (isOk) Icons.Default.CheckCircle else Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (isOk) {
+                            AppStrings.tr(lang, "✓ ${nav.accessibleRoomsCount}/${nav.totalCheckableRooms} Rooms Accessible", "✓ ${nav.accessibleRoomsCount}/${nav.totalCheckableRooms} कमरे सुलभ")
+                        } else {
+                            AppStrings.tr(lang, "${nav.issues.size} Access Issue(s) • Tap", "${nav.issues.size} रास्ता समस्या • टैप करें")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
 
             Column(
@@ -358,6 +417,124 @@ fun FloorPlanScreen(
                 editingObject = null
             }
         )
+    }
+
+    if (showLegendDialog) {
+        FloorPlanLegendDialog(
+            lang = lang,
+            onDismiss = { showLegendDialog = false }
+        )
+    }
+
+    if (showValidationDialog) {
+        val nav = state.navigationReport
+        AlertDialog(
+            onDismissRequest = { showValidationDialog = false },
+            title = {
+                Text(
+                    text = AppStrings.tr(lang, "Room Access & Path Check", "कमरे व मार्ग सत्यापन"),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = AppStrings.tr(
+                            lang,
+                            "Accessible Rooms: ${nav.accessibleRoomsCount} / ${nav.totalCheckableRooms}",
+                            "सुलभ कमरे: ${nav.accessibleRoomsCount} / ${nav.totalCheckableRooms}"
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (nav.issues.isEmpty()) {
+                        Text(
+                            text = AppStrings.tr(
+                                lang,
+                                "All rooms have usable doors, BATHROOM & TOILET are reachable without crossing a bedroom, and all walking paths are unobstructed.",
+                                "सभी कमरों में दरवाज़े हैं, बाथरूम और टॉयलेट बिना बेडरूम पार किए पहुँच योग्य हैं, और सभी रास्ते खुले हैं।"
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF047857)
+                        )
+                    } else {
+                        nav.issues.forEach { issue ->
+                            Text(
+                                text = "• ${if (lang == AppLanguage.HI) issue.messageHi else issue.messageEn}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (nav.issues.isNotEmpty()) {
+                    Button(
+                        onClick = {
+                            viewModel.autoLayoutActiveFloor()
+                            showValidationDialog = false
+                        }
+                    ) {
+                        Text(AppStrings.tr(lang, "Auto-Fix Plan", "ऑटो-फ़िक्स प्लान"))
+                    }
+                }
+                TextButton(onClick = { showValidationDialog = false }) {
+                    Text(AppStrings.tr(lang, "Close", "बंद करें"))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun FloorPlanLegendDialog(
+    lang: AppLanguage,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("floor_plan_legend_dialog"),
+        title = {
+            Text(
+                text = AppStrings.tr(lang, "2D Floor Plan Legend", "2D नक्शा संकेत सूची (Legend)"),
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LegendRow(Color(0xFFD97706), AppStrings.tr(lang, "MAIN GATE — Compound entrance & front boundary wall", "मेन गेट — बाहरी कंपाउंड दीवार और मुख्य द्वार"))
+                LegendRow(Color(0xFF047857), AppStrings.tr(lang, "MAIN ENTRANCE — Front house door with inward arrow", "मुख्य प्रवेश — अंदर की ओर तीर वाला घर का मुख्य दरवाज़ा"))
+                LegendRow(Color(0xFFB45309), AppStrings.tr(lang, "Door & Swing Arc — Dashed quarter-circle shows opening direction", "दरवाज़ा व स्विंग आर्क — खुलने की दिशा दिखाता है"))
+                LegendRow(Color(0xFF0284C7), AppStrings.tr(lang, "Window — Double-line glazed wall opening", "खिड़की — डबल-लाइन काँच की खिड़की"))
+                LegendRow(Color(0xFF334155), AppStrings.tr(lang, "Stairs (UP) — Step treads & climb direction", "सीढ़ियाँ (UP) — ऊपर जाने की दिशा"))
+                LegendRow(Color(0xFF10B981), AppStrings.tr(lang, "Green Route — Main Gate → Main Entrance → Living Room", "हरा मार्ग — मेन गेट → मुख्य प्रवेश → लिविंग रूम"))
+                LegendRow(Color(0xFF2563EB), AppStrings.tr(lang, "Blue Route — Passage → Bedrooms", "नीला मार्ग — पैसेज → बेडरूम"))
+                LegendRow(Color(0xFFEA580C), AppStrings.tr(lang, "Orange Route — Living / Passage → Kitchen & Dining", "नारंगी मार्ग — लिविंग / पैसेज → किचन और डाइनिंग"))
+                LegendRow(Color(0xFF0891B2), AppStrings.tr(lang, "Cyan Route — Passage → Independent BATHROOM & TOILET", "सियान मार्ग — पैसेज → स्वतंत्र बाथरूम और टॉयलेट"))
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text(AppStrings.tr(lang, "Got It", "समझ गया"))
+            }
+        }
+    )
+}
+
+@Composable
+private fun LegendRow(dotColor: Color, text: String) {
+    Row(
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .size(10.dp)
+                .background(dotColor, CircleShape)
+        )
+        Text(text = text, style = MaterialTheme.typography.bodySmall)
     }
 }
 

@@ -4,6 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.example.export.PdfPlanExporter
 import com.example.geometry.PlotGeometrySolver
 import com.example.geometry.SmartLayoutGenerator
@@ -48,21 +49,36 @@ class MainActivitySmokeTest {
         composeRule.onNodeWithTag("language_toggle_button").performClick()
         composeRule.waitForIdle()
 
-        // 2. Switch to 2D Plan tab and verify canvas & 3D library sheet opens
+        // 2. Switch to 2D Plan tab and verify canvas, routes, validation badge, legend & library
         composeRule.onNodeWithTag("nav_tab_plan").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("floor_plan_2d_canvas").assertIsDisplayed()
+        composeRule.onNodeWithTag("validation_badge_2d").assertIsDisplayed()
+        composeRule.onNodeWithTag("toggle_2d_routes").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("toggle_2d_highlight").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("open_2d_legend_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("floor_plan_legend_dialog").assertIsDisplayed()
+        composeRule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("open_library_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("lib_cat_doors").assertIsDisplayed()
         composeRule.onNodeWithTag("add_obj_sofa").performClick()
         composeRule.waitForIdle()
 
-        // 3. Switch to 3D View tab and verify OpenGL 3D viewport & HUD controls mount safely
+        // 3. Switch to 3D View tab and verify OpenGL 3D viewport, cutaway, glass walls, routes, labels & HUD
         composeRule.onNodeWithTag("nav_tab_3d").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("house_3d_viewport").assertIsDisplayed()
-        composeRule.onNodeWithTag("toggle_animate_doors").assertIsDisplayed()
+        composeRule.onNodeWithTag("validation_badge_3d").assertIsDisplayed()
+        composeRule.onNodeWithTag("toggle_cutaway_3d").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("toggle_transparent_walls").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("toggle_roof").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("toggle_walking_routes").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("toggle_room_labels").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("add_3d_component_hud").assertIsDisplayed()
 
         // 4. Switch to Projects tab and verify Save & Export controls
