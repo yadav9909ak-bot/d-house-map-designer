@@ -1,0 +1,6 @@
+{
+  "name": "3D House Map Designer",
+  "description": "Mobile-first 3D house designer with irregular plot geometry, interactive 2D floor plan editor, real-time OpenGL 3D walkthrough viewer, multi-floor builder, and PDF/PNG export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
